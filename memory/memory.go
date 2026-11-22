@@ -253,18 +253,20 @@ func (s *Service) rememberStructured(ctx context.Context, req RememberRequest, c
 
 // RecallRequest 是一次召回。
 type RecallRequest struct {
-	Query      string
-	Scope      store.Scope
-	Kinds      []store.MemoryKind
-	AsOf       *int64
-	K          int
-	PerLane    int
-	Lanes      []recall.LaneName
+	Query   string
+	Scope   store.Scope
+	Kinds   []store.MemoryKind
+	AsOf    *int64
+	K       int
+	PerLane int
+	Lanes   []recall.LaneName
+	// Actor and NoTouching are retained for API compatibility. Recall is
+	// always read-only and does not update recall counters or audit records.
 	Actor      string
 	NoTouching bool
 }
 
-// Recall 走召回侧契约（align → plan → 定向召回）。
+// Recall 只读，走召回侧契约（align → plan → 定向召回）。
 func (s *Service) Recall(ctx context.Context, req RecallRequest) (recall.RecallResult, error) {
 	if strings.TrimSpace(req.Query) == "" {
 		return recall.RecallResult{}, errors.New("memory: recall: query 不能为空")

@@ -3,6 +3,12 @@ package store
 import "context"
 
 // 四个 Port 接口。见 docs/TD.md §11：Store（事务·CRUD）、LexicalIndex（索引/查询）、
+// MemoryLexicalIndex is an optional LexicalIndex capability that requires an
+// eligible memory version and applies kind filters before the candidate limit.
+type MemoryLexicalIndex interface {
+	SearchMemories(ctx context.Context, q LexicalQuery, kinds []MemoryKind) ([]Hit, error)
+}
+
 // VectorIndex（upsert/KNN/快照）、GraphStore（邻接/定向跳）。
 //
 // 上层只依赖这些接口，不依赖任何后端包，因此 SQL 不会泄漏到召回侧与整理层。
@@ -49,6 +55,12 @@ type Store interface {
 	Tx(ctx context.Context, fn func(ctx context.Context, tx Store) error) error
 }
 
+// MemoryLookup is an optional Store capability for resolving a known set of
+// candidate IDs with the same filters as ListMemories. An empty set matches nothing.
+type MemoryLookup interface {
+	ListMemoriesByID(ctx context.Context, q MemoryQuery, ids []string) ([]Memory, error)
+}
+
 // LexicalIndex 是词法索引端口（SQLite: FTS5 + bigram 列；PG: tsvector/pg_trgm）。
 //
 // 索引粒度是 **(ID, Version)**（D13）：memories 的每个版本各自成行，
@@ -72,6 +84,12 @@ type VectorIndex interface {
 	Search(ctx context.Context, query []float32, scope Scope, k int) ([]Hit, error)
 	// Snapshot 导出该 scope 下的量化快照；索引可从主表重建，快照只是加速物。
 	Snapshot(ctx context.Context, scope Scope) ([]byte, error)
+}
+
+// CurrentMemoryVectorIndex is an optional VectorIndex capability that applies
+// scope, kind and current memory validity before selecting the top k.
+type CurrentMemoryVectorIndex interface {
+	SearchCurrentMemories(ctx context.Context, query []float32, scope Scope, kinds []MemoryKind, k int) ([]Hit, error)
 }
 
 // GraphStore 是图端口：节点/边两表 + 邻接查询，不外包给图数据库。

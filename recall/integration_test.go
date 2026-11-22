@@ -556,6 +556,9 @@ func TestPlanRecordsDroppedItems(t *testing.T) {
 	}
 }
 
+// Hides the optional memory-filtering capability from the caller.
+type lexicalWithoutKindFilter struct{ store.LexicalIndex }
+
 // TestKindFilterDroppedIsVisible：被 kind 过滤拦截时也必须记进 plan。
 func TestKindFilterDroppedIsVisible(t *testing.T) {
 	d := openDB(t)
@@ -567,7 +570,9 @@ func TestKindFilterDroppedIsVisible(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("PutMemory: %v", err)
 	}
-	r := newRecaller(d, nil)
+	ports := d.Ports()
+	ports.Lexical = lexicalWithoutKindFilter{ports.Lexical}
+	r := recall.New(ports, recall.Config{}, nil)
 	res, err := r.Recall(ctx, recall.RecallRequest{
 		Query: "JWT 认证", Scope: store.ScopeUser, Kinds: []store.MemoryKind{store.KindEpisodic},
 	})

@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -278,54 +279,31 @@ func (s *storeImpl) GetMemory(ctx context.Context, id string) (store.Memory, err
 // 因为旧版本会被置 t_expired，as_of 落在两个版本的 t_created 之间时，
 // 命中的是**前一版**而不是 0 行（D12 / B-4）。
 func (s *storeImpl) ListMemories(ctx context.Context, q store.MemoryQuery) ([]store.Memory, error) {
-	// I-5：非法 Kinds 必须报错，不能静默返回空集。
-	for _, k := range q.Kinds {
-		if !k.Valid() {
-			return nil, fmt.Errorf("sqlite: list memories: invalid kind %q", k)
+	return s.listMemories(ctx, q, nil)
+}
+
+func (s *storeImpl) ListMemoriesByID(ctx context.Context, q store.MemoryQuery, ids []string) ([]store.Memory, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return s.listMemories(ctx, q, ids)
+}
+
+func (s *storeImpl) listMemories(ctx context.Context, q store.MemoryQuery, ids []string) ([]store.Memory, error) {
+	where, args, err := memoryConditions(q)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) > 0 {
+		encoded, err := json.Marshal(ids)
+		if err != nil {
+			return nil, err
 		}
+		where = append(where, "m.id IN (SELECT value FROM json_each(?))")
+		args = append(args, string(encoded))
 	}
 
-	var where []string
-	var args []any
-
-	if q.Scope != "" {
-		where = append(where, "scope = ?")
-		args = append(args, string(q.Scope))
-	}
-	if len(q.Kinds) > 0 {
-		ph := make([]string, len(q.Kinds))
-		for i, k := range q.Kinds {
-			ph[i] = "?"
-			args = append(args, string(k))
-		}
-		where = append(where, "kind IN ("+strings.Join(ph, ",")+")")
-	}
-	if q.ConceptID != "" {
-		where = append(where, "concept_id = ?")
-		args = append(args, q.ConceptID)
-	}
-	if q.SourceEpisode != "" {
-		where = append(where, "source_episode = ?")
-		args = append(args, q.SourceEpisode)
-	}
-	if q.AsOf != nil {
-		asOf := *q.AsOf
-		where = append(where,
-			"t_valid <= ?",
-			"(t_invalid IS NULL OR t_invalid > ?)",
-			"t_created <= ?",
-			"(t_expired IS NULL OR t_expired > ?)")
-		args = append(args, asOf, asOf, asOf, asOf)
-	} else {
-		if !q.IncludeInvalid {
-			where = append(where, "t_invalid IS NULL")
-		}
-		if !q.IncludeExpired {
-			where = append(where, "t_expired IS NULL")
-		}
-	}
-
-	sqlText := `SELECT ` + memoryCols + ` FROM memories`
+	sqlText := `SELECT ` + memoryCols + ` FROM memories AS m`
 	if len(where) > 0 {
 		sqlText += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -362,6 +340,59 @@ func (s *storeImpl) ListMemories(ctx context.Context, q store.MemoryQuery) ([]st
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// memoryConditions applies the same temporal and scope filters to row reads
+// and recall candidates before ranking. Queries alias memories as m.
+func memoryConditions(q store.MemoryQuery) ([]string, []any, error) {
+	// I-5：非法 Kinds 必须报错，不能静默返回空集。
+	for _, k := range q.Kinds {
+		if !k.Valid() {
+			return nil, nil, fmt.Errorf("sqlite: invalid memory kind %q", k)
+		}
+	}
+
+	var where []string
+	var args []any
+
+	if q.Scope != "" {
+		where = append(where, "m.scope = ?")
+		args = append(args, string(q.Scope))
+	}
+	if len(q.Kinds) > 0 {
+		ph := make([]string, len(q.Kinds))
+		for i, k := range q.Kinds {
+			ph[i] = "?"
+			args = append(args, string(k))
+		}
+		where = append(where, "m.kind IN ("+strings.Join(ph, ",")+")")
+	}
+	if q.ConceptID != "" {
+		where = append(where, "m.concept_id = ?")
+		args = append(args, q.ConceptID)
+	}
+	if q.SourceEpisode != "" {
+		where = append(where, "m.source_episode = ?")
+		args = append(args, q.SourceEpisode)
+	}
+	if q.AsOf != nil {
+		asOf := *q.AsOf
+		where = append(where,
+			"m.t_valid <= ?",
+			"(m.t_invalid IS NULL OR m.t_invalid > ?)",
+			"m.t_created <= ?",
+			"(m.t_expired IS NULL OR m.t_expired > ?)")
+		args = append(args, asOf, asOf, asOf, asOf)
+	} else {
+		if !q.IncludeInvalid {
+			where = append(where, "m.t_invalid IS NULL")
+		}
+		if !q.IncludeExpired {
+			where = append(where, "m.t_expired IS NULL")
+		}
+	}
+
+	return where, args, nil
 }
 
 // InvalidateMemory 只置世界时间 t_invalid，永不物理删除（§2 第 2 条）。

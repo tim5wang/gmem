@@ -88,12 +88,11 @@ func (r *Recaller) runLanes(ctx context.Context, in laneInput) ([]laneOutcome, e
 
 // lexicalLane 走 FTS5 + bigram（P0 已验证双侧对称）。
 func (r *Recaller) lexicalLane(ctx context.Context, in laneInput) ([]store.Hit, error) {
-	hits, err := r.ports.Lexical.Search(ctx, store.LexicalQuery{
-		Query: in.req.Query,
-		Scope: in.req.Scope,
-		AsOf:  in.req.AsOf,
-		Limit: in.perLane,
-	})
+	query := store.LexicalQuery{Query: in.req.Query, Scope: in.req.Scope, AsOf: in.req.AsOf, Limit: in.perLane}
+	if index, ok := r.ports.Lexical.(store.MemoryLexicalIndex); ok {
+		return index.SearchMemories(ctx, query, in.req.Kinds)
+	}
+	hits, err := r.ports.Lexical.Search(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("lexical lane: %w", err)
 	}
@@ -105,6 +104,9 @@ func (r *Recaller) lexicalLane(ctx context.Context, in laneInput) ([]store.Hit, 
 func (r *Recaller) vectorLane(ctx context.Context, in laneInput) ([]store.Hit, error) {
 	if len(in.embedQuery) == 0 {
 		return nil, fmt.Errorf("vector lane: empty query embedding")
+	}
+	if index, ok := r.ports.Vector.(store.CurrentMemoryVectorIndex); ok {
+		return index.SearchCurrentMemories(ctx, in.embedQuery, in.req.Scope, in.req.Kinds, in.perLane)
 	}
 	hits, err := r.ports.Vector.Search(ctx, in.embedQuery, in.req.Scope, in.perLane)
 	if err != nil {
@@ -257,10 +259,13 @@ func (r *Recaller) mapHopsToMemories(ctx context.Context, anchor string, hops []
 				})
 				continue
 			}
+			if n.Scope != in.req.Scope {
+				continue
+			}
 			linked := false
 			if n.ConceptID != "" {
 				mems, err := r.ports.Store.ListMemories(ctx, store.MemoryQuery{
-					Scope: n.Scope, ConceptID: n.ConceptID, AsOf: in.req.AsOf, Limit: in.perLane,
+					Scope: n.Scope, Kinds: in.req.Kinds, ConceptID: n.ConceptID, AsOf: in.req.AsOf, Limit: in.perLane,
 				})
 				if err != nil {
 					dropped = append(dropped, DroppedItem{
@@ -278,7 +283,7 @@ func (r *Recaller) mapHopsToMemories(ctx context.Context, anchor string, hops []
 			}
 			if !linked && n.SourceEpisode != "" {
 				mems, err := r.ports.Store.ListMemories(ctx, store.MemoryQuery{
-					Scope: n.Scope, SourceEpisode: n.SourceEpisode, AsOf: in.req.AsOf, Limit: in.perLane,
+					Scope: n.Scope, Kinds: in.req.Kinds, SourceEpisode: n.SourceEpisode, AsOf: in.req.AsOf, Limit: in.perLane,
 				})
 				if err != nil {
 					dropped = append(dropped, DroppedItem{

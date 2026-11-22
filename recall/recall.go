@@ -89,6 +89,9 @@ func (r *Recaller) Recall(ctx context.Context, req RecallRequest) (RecallResult,
 	// --- 2. plan ------------------------------------------------------------
 	in := planInput{Align: al, Request: req, HasEmbedder: r.emb != nil, GraphScope: req.Scope}
 	plan := r.plan.makePlan(in)
+	if len(req.Kinds) > 0 {
+		plan.Steps = append(plan.Steps, PlanStep{Step: "filter", Detail: fmt.Sprintf("memory kind filter: %v", req.Kinds)})
+	}
 	degraded := append([]string(nil), al.Degraded...)
 	for _, lp := range plan.Lanes {
 		if lp.Selected && !lp.Executed && lp.SkipReason != "" {
@@ -310,7 +313,7 @@ func (r *Recaller) buildItems(
 			continue
 		}
 		if !matchesFilter(m, req) {
-			dropped = append(dropped, DroppedItem{ID: f.ID, Score: f.Score, Reason: "被 scope/kind 过滤拦截"})
+			dropped = append(dropped, DroppedItem{ID: f.ID, Score: f.Score, Reason: "被 scope/kind/validity 过滤拦截"})
 			continue
 		}
 
@@ -420,6 +423,17 @@ func suggestionFor(k SlotKind) string {
 }
 
 func matchesFilter(m store.Memory, req RecallRequest) bool {
+	if req.AsOf == nil {
+		if m.TInvalid != 0 || m.TExpired != 0 {
+			return false
+		}
+	} else {
+		at := *req.AsOf
+		if m.TValid > at || m.TCreated > at ||
+			(m.TInvalid != 0 && m.TInvalid <= at) || (m.TExpired != 0 && m.TExpired <= at) {
+			return false
+		}
+	}
 	if req.Scope != "" && m.Scope != req.Scope {
 		return false
 	}
@@ -437,7 +451,7 @@ func matchesFilter(m store.Memory, req RecallRequest) bool {
 func laneSelected(plan *RecallPlan, lane LaneName) bool {
 	for _, lp := range plan.Lanes {
 		if lp.Lane == lane {
-			return lp.Selected
+			return lp.Selected && lp.SkipReason == ""
 		}
 	}
 	return false

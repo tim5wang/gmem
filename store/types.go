@@ -288,8 +288,8 @@ type LexicalQuery struct {
 	Query string
 	// Scope 为空表示不限 scope。
 	Scope Scope
-	// AsOf 为 nil 时只返回**当前版本**（主表 t_expired IS NULL）。
-	// 非 nil 时按系统时间轴回溯：t_created <= AsOf 且（t_expired 为空或 > AsOf）。
+	// AsOf 为 nil 时只返回当前未失效的版本，也允许没有主表记录的独立文档。
+	// 非 nil 时只返回在该时刻满足世界时间与系统时间约束的版本。
 	AsOf *int64
 	// Limit <= 0 时由后端取默认值。
 	Limit int

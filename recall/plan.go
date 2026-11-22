@@ -119,6 +119,8 @@ func (p *Planner) makePlan(in planInput) *RecallPlan {
 		case LaneVector:
 			if !in.HasEmbedder {
 				lp.SkipReason = "no embedder: vector lane 无查询向量可用"
+			} else if in.Request.AsOf != nil {
+				lp.SkipReason = "as_of: vector index has no historical versions"
 			}
 		case LaneGraph:
 			if in.GraphScope == "" {

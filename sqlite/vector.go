@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 
 	"github.com/tim5wang/gmem/store"
 )
@@ -103,6 +104,14 @@ func (v *vectorIndex) Delete(ctx context.Context, ids []string) error {
 //
 // 维度不一致的向量直接跳过（不报错）：重建中的部分索引不该让整次召回失败。
 func (v *vectorIndex) Search(ctx context.Context, query []float32, scope store.Scope, k int) ([]store.Hit, error) {
+	return v.search(ctx, query, scope, nil, k, false)
+}
+
+func (v *vectorIndex) SearchCurrentMemories(ctx context.Context, query []float32, scope store.Scope, kinds []store.MemoryKind, k int) ([]store.Hit, error) {
+	return v.search(ctx, query, scope, kinds, k, true)
+}
+
+func (v *vectorIndex) search(ctx context.Context, query []float32, scope store.Scope, kinds []store.MemoryKind, k int, memoriesOnly bool) ([]store.Hit, error) {
 	if len(query) == 0 {
 		return nil, nil
 	}
@@ -113,10 +122,17 @@ func (v *vectorIndex) Search(ctx context.Context, query []float32, scope store.S
 	if err != nil {
 		return nil, err
 	}
-	sqlText := `SELECT id, dim, scale, data FROM vec_blob`
+	sqlText := `SELECT v.id, v.dim, v.scale, v.data FROM vec_blob AS v`
 	var args []any
-	if scope != "" {
-		sqlText += ` WHERE scope = ?`
+	if memoriesOnly {
+		where, filters, err := memoryConditions(store.MemoryQuery{Scope: scope, Kinds: kinds})
+		if err != nil {
+			return nil, err
+		}
+		sqlText += ` JOIN memories AS m ON m.id = v.id AND m.scope = v.scope WHERE ` + strings.Join(where, " AND ")
+		args = filters
+	} else if scope != "" {
+		sqlText += ` WHERE v.scope = ?`
 		args = append(args, string(scope))
 	}
 	rows, err := q.QueryContext(ctx, sqlText, args...)

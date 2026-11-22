@@ -255,9 +255,9 @@ func TestScopeIsolation(t *testing.T) {
 	}
 }
 
-// TestKindFilterVisibleInDropped：kind 被过滤时必须在 Plan.Dropped 里可见，
-// 且 Reason 必须点明是 kind 过滤（不能只给一句"被拦截"）。
-func TestKindFilterVisibleInDropped(t *testing.T) {
+// TestKindFilterBeforeBudget verifies SQLite filters kinds before ranking and
+// the plan exposes the filter without retrieving the rejected candidates.
+func TestKindFilterBeforeBudget(t *testing.T) {
 	d := openMemory(t)
 	ctx := context.Background()
 	w := recall.NewWriter(d.Ports())
@@ -279,7 +279,7 @@ func TestKindFilterVisibleInDropped(t *testing.T) {
 	r := recall.New(d.Ports(), recall.Config{}, nil)
 	res, err := r.Recall(ctx, recall.RecallRequest{
 		Query: "JWT 认证", Scope: store.ScopeUser,
-		Kinds: []store.MemoryKind{store.KindEpisodic},
+		Kinds: []store.MemoryKind{store.KindEpisodic}, Budget: recall.Budget{PerLane: 1},
 	})
 	if err != nil {
 		t.Fatalf("Recall: %v", err)
@@ -291,20 +291,10 @@ func TestKindFilterVisibleInDropped(t *testing.T) {
 	if !containsID(ids, "m-epi") {
 		t.Fatalf("目标 kind 的 m-epi 未召回：%v", ids)
 	}
-	var decDropped bool
-	for _, dr := range res.Plan.Dropped {
-		if dr.ID != "m-dec" {
-			continue
-		}
-		decDropped = true
-		if dr.Reason == "" {
-			t.Fatalf("Dropped 缺 Reason：%+v", dr)
-		}
-		if !containsSubstr([]string{dr.Reason}, "kind") {
-			t.Fatalf("Dropped 的 Reason 未点明 kind 过滤：%q", dr.Reason)
+	for _, step := range res.Plan.Steps {
+		if step.Step == "filter" && containsSubstr([]string{step.Detail}, string(store.KindEpisodic)) {
+			return
 		}
 	}
-	if !decDropped {
-		t.Fatalf("m-dec 被 kind 过滤拦截，但 Plan.Dropped 未记录（静默丢弃）：%+v", res.Plan.Dropped)
-	}
+	t.Fatalf("kind filter missing from plan: %+v", res.Plan.Steps)
 }

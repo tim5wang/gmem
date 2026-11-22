@@ -9,18 +9,15 @@ import (
 
 // resolveMemories 把融合出的 ID 解析成"该请求语境下正确的记忆版本"。
 //
-// 两种语境（D12 双时态）：
-//   - as_of 为 nil：取**当前版本**（t_expired IS NULL），逐条 GetMemory；
-//   - as_of 非 nil：取**该时刻有效**的版本，用一次 ListMemories(AsOf) 全量解析
-//     再按 ID 索引。逐条查在这里不可行：Store 的公开契约没有"按 id + as_of 读单条"，
-//     而拿最新版冒充历史版本会给出"未来的答案"，且 plan 里看不出来。
-//
-// 解析不到的候选记入 Dropped（而不是静默跳过）：索引有行、主表在该时刻没有有效版本，
-// 是索引与主表不一致或版本语义出错的直接信号，必须可见。
+// 当前召回按 ID 读当前版本，历史召回优先按候选 ID 批量读取有效版本。
+// 未实现 MemoryLookup 的 Store 使用 ListMemories 保持历史查询兼容。
 func (r *Recaller) resolveMemories(ctx context.Context, req RecallRequest, ids []string) (map[string]store.Memory, []DroppedItem, error) {
 	out := make(map[string]store.Memory, len(ids))
 	var dropped []DroppedItem
 
+	if len(ids) == 0 {
+		return out, nil, nil
+	}
 	if req.AsOf == nil {
 		for _, id := range ids {
 			m, err := r.ports.Store.GetMemory(ctx, id)
@@ -36,11 +33,14 @@ func (r *Recaller) resolveMemories(ctx context.Context, req RecallRequest, ids [
 	}
 
 	asOf := *req.AsOf
-	all, err := r.ports.Store.ListMemories(ctx, store.MemoryQuery{
-		Scope: req.Scope,
-		Kinds: req.Kinds,
-		AsOf:  &asOf,
-	})
+	query := store.MemoryQuery{Scope: req.Scope, Kinds: req.Kinds, AsOf: &asOf}
+	var all []store.Memory
+	var err error
+	if lookup, ok := r.ports.Store.(store.MemoryLookup); ok {
+		all, err = lookup.ListMemoriesByID(ctx, query, ids)
+	} else {
+		all, err = r.ports.Store.ListMemories(ctx, query)
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("recall: list memories as_of=%d: %w", asOf, err)
 	}

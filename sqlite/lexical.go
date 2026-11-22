@@ -92,16 +92,17 @@ func (l *lexicalIndex) Delete(ctx context.Context, keys []store.DocumentKey) err
 // 用 AND 会让"认证令牌"这类真实查询直接零命中；改用 OR 后由 bm25 把
 // 命中更多 token 的文档排到前面，融合侧只看 rank，因此不影响 RRF 的正确性。
 //
-// 双时态过滤（D13）：
-//   - 默认（AsOf 为 nil）只召回**当前版本**，即主表 t_expired IS NULL；
-//   - AsOf 非 nil 时按系统时间轴回溯：t_created <= AsOf < t_expired（t_expired 可空）。
-//
-// 用 LEFT JOIN 而不是 INNER JOIN：词法索引是独立可写的派生索引，
-// 允许存在“已索引但主表尚无对应行”的文档（P0 测试与将来的纯文本索引都如此）。
-// 这类行在默认查询里保留（没有系统时间轴可判），
-// 但在 as_of 回溯时**不保留**——没有 t_created/t_expired 就无法断言它当时存在，
-// 静默当成命中比漏召回更危险。主表有行时，它是有效性的唯一权威。
+// 记忆文档先按主表的双时态、scope 和类型过滤，再应用排名上限。
+// 当前独立文档仍可通过索引直接搜索。召回和历史搜索要求有确切的主表版本。
 func (l *lexicalIndex) Search(ctx context.Context, lq store.LexicalQuery) ([]store.Hit, error) {
+	return l.search(ctx, lq, nil, false)
+}
+
+func (l *lexicalIndex) SearchMemories(ctx context.Context, lq store.LexicalQuery, kinds []store.MemoryKind) ([]store.Hit, error) {
+	return l.search(ctx, lq, kinds, true)
+}
+
+func (l *lexicalIndex) search(ctx context.Context, lq store.LexicalQuery, kinds []store.MemoryKind, memoriesOnly bool) ([]store.Hit, error) {
 	expr := bigram.QueryText(lq.Query)
 	if expr == "" {
 		return nil, nil
@@ -128,14 +129,18 @@ func (l *lexicalIndex) Search(ctx context.Context, lq store.LexicalQuery) ([]sto
 		sqlText.WriteString(` AND scope = ?`)
 		args = append(args, string(lq.Scope))
 	}
-	sqlText.WriteString(`) AS f LEFT JOIN memories AS m ON m.id = f.id AND m.version = f.version WHERE `)
-	if lq.AsOf != nil {
-		sqlText.WriteString(`m.id IS NOT NULL
-			AND m.t_created <= ? AND (m.t_expired IS NULL OR m.t_expired > ?)`)
-		args = append(args, *lq.AsOf, *lq.AsOf)
-	} else {
-		sqlText.WriteString(`(m.id IS NULL OR m.t_expired IS NULL)`)
+	where, filters, err := memoryConditions(store.MemoryQuery{Scope: lq.Scope, Kinds: kinds, AsOf: lq.AsOf})
+	if err != nil {
+		return nil, err
 	}
+	sqlText.WriteString(`) AS f LEFT JOIN memories AS m ON m.id = f.id AND m.version = f.version WHERE (`)
+	if lq.AsOf == nil && !memoriesOnly {
+		sqlText.WriteString(`m.id IS NULL OR `)
+	}
+	sqlText.WriteString(`(m.id IS NOT NULL AND `)
+	sqlText.WriteString(strings.Join(where, " AND "))
+	sqlText.WriteString(`))`)
+	args = append(args, filters...)
 	sqlText.WriteString(` ORDER BY f.score ASC, f.id ASC, f.version ASC LIMIT ?`)
 	args = append(args, limit)
 
