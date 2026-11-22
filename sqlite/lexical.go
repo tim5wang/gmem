@@ -104,6 +104,11 @@ func (l *lexicalIndex) SearchMemories(ctx context.Context, lq store.LexicalQuery
 
 func (l *lexicalIndex) search(ctx context.Context, lq store.LexicalQuery, kinds []store.MemoryKind, memoriesOnly bool) ([]store.Hit, error) {
 	expr := bigram.QueryText(lq.Query)
+	var match lexicalMatch
+	if memoriesOnly {
+		match = lexicalEvidence(lq.Query)
+		expr = match.expression(lq.Query)
+	}
 	if expr == "" {
 		return nil, nil
 	}
@@ -119,8 +124,12 @@ func (l *lexicalIndex) search(ctx context.Context, lq store.LexicalQuery, kinds 
 	// memories_fts 是虚表，bm25() 必须在 WHERE 子句里且作用于该表名，
 	// 因此用子查询把 bm25 算完再 join 主表做有效性过滤。
 	var sqlText strings.Builder
-	sqlText.WriteString(` SELECT f.id, f.version, f.score FROM (
-		SELECT id, COALESCE(version, 1) AS version, bm25(memories_fts) AS score FROM memories_fts
+	sqlText.WriteString(` SELECT f.id, f.version, f.score`)
+	if memoriesOnly {
+		sqlText.WriteString(`, COALESCE(f.body, m.content)`)
+	}
+	sqlText.WriteString(` FROM (
+		SELECT id, COALESCE(version, 1) AS version, bm25(memories_fts) AS score, body FROM memories_fts
 		WHERE memories_fts MATCH ?`)
 	// COALESCE(version, 1)：v5 之前的写入若没带版本列（或外部写入者漏填），
 	// 按“第一版”解释，与 v5 的回填口径一致；绝不把 NULL 当成“命中未知版本”。
@@ -142,7 +151,12 @@ func (l *lexicalIndex) search(ctx context.Context, lq store.LexicalQuery, kinds 
 	sqlText.WriteString(`))`)
 	args = append(args, filters...)
 	sqlText.WriteString(` ORDER BY f.score ASC, f.id ASC, f.version ASC LIMIT ?`)
-	args = append(args, limit)
+	if memoriesOnly {
+		// Give eligible candidates room to survive the lexical evidence check.
+		args = append(args, max(limit, 4*min(limit, 100)))
+	} else {
+		args = append(args, limit)
+	}
 
 	rows, err := q.QueryContext(ctx, sqlText.String(), args...)
 	if err != nil {
@@ -155,13 +169,31 @@ func (l *lexicalIndex) search(ctx context.Context, lq store.LexicalQuery, kinds 
 		var id string
 		var version int
 		var bm25 float64
-		if err := rows.Scan(&id, &version, &bm25); err != nil {
+		cols := []any{&id, &version, &bm25}
+		var body string
+		if memoriesOnly {
+			cols = append(cols, &body)
+		}
+		if err := rows.Scan(cols...); err != nil {
 			return nil, fmt.Errorf("sqlite: lexical search scan: %w", err)
+		}
+		if memoriesOnly {
+			if !match.supports(body) {
+				continue
+			}
+			// The first surviving BM25 score is a relevance reference within
+			// this query. Exact identifier matches need no relative cutoff.
+			if !match.requireID && len(match.terms) > 1 && len(hits) > 0 && -bm25 < 0.4*hits[0].Score {
+				break
+			}
 		}
 		// bm25() 越小越相关，转成"越大越相关"便于 explain 阅读。
 		hits = append(hits, store.Hit{
 			ID: id, Version: version, Score: -bm25, Rank: len(hits) + 1,
 		})
+		if len(hits) == limit {
+			break
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("sqlite: lexical search iterate: %w", err)
