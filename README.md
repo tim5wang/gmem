@@ -2,6 +2,10 @@
 
 单体 Agent 记忆系统。设计文档见 [`docs/TD.md`](docs/TD.md)。
 
+## License
+
+MIT. See [LICENSE](LICENSE).
+
 ## 快速开始
 
 ```sh
